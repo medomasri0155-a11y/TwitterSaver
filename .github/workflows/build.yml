@@ -1,4 +1,4 @@
-name: Build TwitterSaver APK
+name: Build Twitter Downloader APK
 
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
 
       - name: Create project and build
         run: |
-          mkdir -p app/src/main/java/com/twittersaver/app
+          mkdir -p app/src/main/java/com/twdl/app
 
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -30,7 +30,7 @@ jobs:
           dependencyResolutionManagement {
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "TwitterSaver"
+          rootProject.name = "TwitterDownloader"
           include(":app")
           EOF
 
@@ -53,12 +53,12 @@ jobs:
           }
 
           android {
-              namespace = "com.twittersaver.app"
+              namespace = "com.twdl.app"
               compileSdk = 34
 
               defaultConfig {
-                  applicationId = "com.twittersaver.app"
-                  minSdk = 30
+                  applicationId = "com.twdl.app"
+                  minSdk = 24
                   targetSdk = 34
                   versionCode = 1
                   versionName = "1.0"
@@ -81,55 +81,52 @@ jobs:
 
               <uses-permission android:name="android.permission.INTERNET" />
 
-              <queries>
-                  <package android:name="com.whatsapp" />
-                  <package android:name="com.whatsapp.w4b" />
-              </queries>
-
               <application
-                  android:label="TwitterSaver"
+                  android:label="Twitter Saver"
                   android:supportsRtl="true"
                   android:theme="@android:style/Theme.Material.Light">
 
-                  <activity android:name=".MainActivity" android:exported="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTop">
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
-                  </activity>
 
-                  <provider
-                      android:name=".StickerProvider"
-                      android:authorities="com.twittersaver.app.stickers"
-                      android:exported="true"
-                      android:readPermission="com.whatsapp.sticker.READ" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/plain" />
+                      </intent-filter>
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="https" android:host="x.com" />
+                          <data android:scheme="https" android:host="twitter.com" />
+                          <data android:scheme="https" android:host="mobile.twitter.com" />
+                      </intent-filter>
+                  </activity>
               </application>
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/twittersaver/app/MainActivity.kt <<'EOF'
-          package com.twittersaver.app
+          cat > app/src/main/java/com/twdl/app/MainActivity.kt <<'EOF'
+          package com.twdl.app
 
           import android.app.Activity
           import android.app.AlertDialog
           import android.app.DownloadManager
-          import android.content.ActivityNotFoundException
-          import android.content.ContentProvider
-          import android.content.ContentValues
+          import android.content.ClipboardManager
           import android.content.Context
           import android.content.Intent
-          import android.database.Cursor
-          import android.database.MatrixCursor
-          import android.graphics.Bitmap
-          import android.graphics.Canvas
-          import android.graphics.Paint
-          import android.graphics.RectF
-          import android.graphics.Typeface
-          import android.media.MediaMetadataRetriever
           import android.net.Uri
           import android.os.Bundle
           import android.os.Environment
-          import android.os.ParcelFileDescriptor
           import android.view.Gravity
           import android.view.View
           import android.view.ViewGroup
@@ -139,120 +136,25 @@ jobs:
           import android.widget.ProgressBar
           import android.widget.TextView
           import org.json.JSONObject
-          import java.io.ByteArrayOutputStream
-          import java.io.File
-          import java.io.FileNotFoundException
           import java.net.HttpURLConnection
           import java.net.URL
-          import kotlin.math.min
-
-          private const val PACK_ID = "twittersaver_pack"
-          private const val AUTHORITY = "com.twittersaver.app.stickers"
-          private const val PACK_NAME = "My Stickers"
-          private const val PUBLISHER = "Mohamed Elmasry"
-          private const val PRIVACY_URL = "https://github.com"
-          private const val MAX_BYTES = 500 * 1024
-          private const val MAX_STICKERS = 30
-          private const val MIN_STICKERS = 3
-          private const val REQ_PICK = 1
-          private const val REQ_WA = 2
-
-          private fun packDir(ctx: Context): File = File(ctx.filesDir, "pack").apply { mkdirs() }
-
-          private fun stickerFiles(ctx: Context): List<File> =
-              packDir(ctx).listFiles { f -> f.name.startsWith("s") && f.name.endsWith(".webp") }
-                  ?.sortedBy { it.name } ?: emptyList()
-
-          private fun fit512(src: Bitmap): Bitmap {
-              val out = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-              val s = min(512f / src.width, 512f / src.height)
-              val w = src.width * s
-              val h = src.height * s
-              val dst = RectF((512 - w) / 2, (512 - h) / 2, (512 + w) / 2, (512 + h) / 2)
-              Canvas(out).drawBitmap(src, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
-              return out
-          }
-
-          private fun tray96(src: Bitmap): ByteArray {
-              val t = Bitmap.createScaledBitmap(src, 96, 96, true)
-              val o = ByteArrayOutputStream()
-              t.compress(Bitmap.CompressFormat.PNG, 100, o)
-              t.recycle()
-              return o.toByteArray()
-          }
-
-          private fun readLE32(b: ByteArray, o: Int): Int =
-              (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8) or
-                  ((b[o + 2].toInt() and 0xff) shl 16) or ((b[o + 3].toInt() and 0xff) shl 24)
-
-          private fun writeLE(out: ByteArrayOutputStream, v: Int, n: Int) {
-              for (i in 0 until n) out.write((v shr (8 * i)) and 0xff)
-          }
-
-          private fun extractChunks(webp: ByteArray): ByteArray {
-              val out = ByteArrayOutputStream()
-              var off = 12
-              while (off + 8 <= webp.size) {
-                  val id = String(webp, off, 4, Charsets.US_ASCII)
-                  val size = readLE32(webp, off + 4)
-                  val total = 8 + size + (size and 1)
-                  if (id != "VP8X") out.write(webp, off, min(total, webp.size - off))
-                  off += total
-              }
-              return out.toByteArray()
-          }
-
-          private fun buildWebp(frames: List<ByteArray>, frameMs: Int): ByteArray {
-              val body = ByteArrayOutputStream()
-              body.write("VP8X".toByteArray())
-              writeLE(body, 10, 4)
-              body.write(0x12); body.write(0); body.write(0); body.write(0)
-              writeLE(body, 511, 3); writeLE(body, 511, 3)
-              body.write("ANIM".toByteArray())
-              writeLE(body, 6, 4); writeLE(body, 0, 4); writeLE(body, 0, 2)
-              for (f in frames) {
-                  val anmf = ByteArrayOutputStream()
-                  writeLE(anmf, 0, 3); writeLE(anmf, 0, 3)
-                  writeLE(anmf, 511, 3); writeLE(anmf, 511, 3)
-                  writeLE(anmf, frameMs, 3)
-                  anmf.write(0)
-                  anmf.write(f)
-                  body.write("ANMF".toByteArray())
-                  writeLE(body, anmf.size(), 4)
-                  body.write(anmf.toByteArray())
-              }
-              val out = ByteArrayOutputStream()
-              out.write("RIFF".toByteArray())
-              writeLE(out, 4 + body.size(), 4)
-              out.write("WEBP".toByteArray())
-              out.write(body.toByteArray())
-              return out.toByteArray()
-          }
 
           class MainActivity : Activity() {
 
-              private lateinit var countText: TextView
+              private lateinit var linkInput: EditText
               private lateinit var status: TextView
               private lateinit var progress: ProgressBar
-              private lateinit var pickBtn: Button
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-              private fun lp(top: Int): LinearLayout.LayoutParams =
-                  LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT,
-                      ViewGroup.LayoutParams.WRAP_CONTENT
-                  ).apply { topMargin = dp(top) }
-
-              private fun title(t: String): TextView = TextView(this).apply {
-                  text = t
-                  textSize = 16f
-                  typeface = Typeface.DEFAULT_BOLD
-                  gravity = Gravity.CENTER
-              }
+              private fun lp(top: Int) = LinearLayout.LayoutParams(
+                  ViewGroup.LayoutParams.MATCH_PARENT,
+                  ViewGroup.LayoutParams.WRAP_CONTENT
+              ).apply { topMargin = dp(top) }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER_HORIZONTAL
@@ -262,185 +164,80 @@ jobs:
                   root.addView(TextView(this).apply {
                       text = "Twitter Saver"
                       textSize = 26f
-                      typeface = Typeface.DEFAULT_BOLD
                       gravity = Gravity.CENTER
                   })
 
                   root.addView(TextView(this).apply {
-                      text = "حمّل فيديوهات تويتر وحوّل الفيديو لملصقات واتساب"
+                      text = "الصق لينك التغريدة، أو شاركه مع التطبيق من تويتر"
                       textSize = 14f
                       gravity = Gravity.CENTER
                   }, lp(8))
 
-                  root.addView(title("— ملصقات واتساب —"), lp(28))
-
-                  countText = TextView(this).apply { textSize = 15f; gravity = Gravity.CENTER }
-                  root.addView(countText, lp(12))
-
-                  pickBtn = Button(this).apply {
-                      text = "اختار فيديو وحوّله لملصق"
-                      setOnClickListener { pick() }
+                  linkInput = EditText(this).apply {
+                      hint = "https://x.com/user/status/..."
+                      setSingleLine(true)
                   }
-                  root.addView(pickBtn, lp(12))
+                  root.addView(linkInput, lp(20))
 
                   root.addView(Button(this).apply {
-                      text = "أضف الحزمة لواتساب"
-                      setOnClickListener { addToWhatsApp() }
+                      text = "لصق من الحافظة"
+                      setOnClickListener { pasteFromClipboard() }
                   }, lp(8))
 
                   root.addView(Button(this).apply {
-                      text = "امسح كل الملصقات"
-                      setOnClickListener {
-                          packDir(this@MainActivity).listFiles()?.forEach { it.delete() }
-                          status.text = "اتمسحت الحزمة"
-                          refreshCount()
-                      }
+                      text = "هات الفيديو"
+                      setOnClickListener { fetchVideos(linkInput.text.toString()) }
                   }, lp(8))
-
-                  root.addView(title("— تحميل من تويتر —"), lp(28))
-
-                  root.addView(Button(this).apply {
-                      text = "الصق لينك التغريدة وحمّل"
-                      setOnClickListener { askLink() }
-                  }, lp(12))
 
                   progress = ProgressBar(this).apply { visibility = View.GONE }
                   root.addView(progress, lp(16))
 
-                  status = TextView(this).apply { textSize = 14f; gravity = Gravity.CENTER }
+                  status = TextView(this).apply {
+                      textSize = 14f
+                      gravity = Gravity.CENTER
+                  }
                   root.addView(status, lp(16))
 
                   setContentView(root)
-                  refreshCount()
+                  handleIntent(intent)
               }
 
-              // ================= ملصقات واتساب =================
-
-              private fun refreshCount() {
-                  val n = stickerFiles(this).size
-                  countText.text = "الملصقات في الحزمة: $n / $MAX_STICKERS" +
-                      if (n < MIN_STICKERS) " (محتاج $MIN_STICKERS على الأقل)" else ""
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  handleIntent(intent)
               }
 
-              private fun pick() {
-                  if (stickerFiles(this).size >= MAX_STICKERS) {
-                      status.text = "الحزمة وصلت للحد الأقصى ($MAX_STICKERS). امسح بعض الملصقات الأول"
-                      return
+              // لو جيت من زرار المشاركة في تويتر أو فتحت لينك
+              private fun handleIntent(intent: Intent?) {
+                  if (intent == null) return
+                  val text = when (intent.action) {
+                      Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+                      Intent.ACTION_VIEW -> intent.dataString
+                      else -> null
+                  } ?: return
+                  linkInput.setText(text)
+                  fetchVideos(text)
+              }
+
+              private fun pasteFromClipboard() {
+                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  val clip = cm.primaryClip
+                  val text = if (clip != null && clip.itemCount > 0) {
+                      clip.getItemAt(0).coerceToText(this)?.toString()
+                  } else {
+                      null
                   }
-                  startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("video/*"), REQ_PICK)
-              }
-
-              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-                  super.onActivityResult(requestCode, resultCode, data)
-                  if (requestCode == REQ_PICK && resultCode == RESULT_OK) {
-                      data?.data?.let { convert(it) }
-                  } else if (requestCode == REQ_WA) {
-                      status.text = if (resultCode == RESULT_OK) {
-                          "اتضافت الحزمة لواتساب ✅"
-                      } else {
-                          "واتساب ما أضافش الحزمة" +
-                              (data?.getStringExtra("validation_error")?.let { "\n$it" } ?: "")
-                      }
-                  }
-              }
-
-              private fun convert(uri: Uri) {
-                  pickBtn.isEnabled = false
-                  progress.visibility = View.VISIBLE
-                  status.text = "جاري التحويل... ممكن ياخد دقيقة"
-                  Thread {
-                      var result: Pair<ByteArray, ByteArray>? = null
-                      var error: String? = null
-                      try {
-                          result = convertVideo(uri)
-                      } catch (e: Exception) {
-                          error = e.message ?: "حصل خطأ"
-                      }
-                      runOnUiThread {
-                          pickBtn.isEnabled = true
-                          progress.visibility = View.GONE
-                          val r = result
-                          if (r != null) {
-                              val dir = packDir(this)
-                              File(dir, "s" + System.currentTimeMillis() + ".webp").writeBytes(r.first)
-                              File(dir, "tray.png").writeBytes(r.second)
-                              status.text = "تم ✅ الملصق اتضاف للحزمة"
-                          } else {
-                              status.text = "ماقدرتش أحوّل الفيديو لملصق أقل من 500KB. " +
-                                  (error ?: "جرّب فيديو أقصر")
-                          }
-                          refreshCount()
-                      }
-                  }.start()
-              }
-
-              private fun convertVideo(uri: Uri): Pair<ByteArray, ByteArray>? {
-                  val mmr = MediaMetadataRetriever()
-                  try {
-                      mmr.setDataSource(this, uri)
-                      val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                          ?.toLongOrNull() ?: 0L
-                      val lengthMs = min(durMs, 10_000L)
-                      if (lengthMs <= 0L) return null
-
-                      val attempts = listOf(12 to 70, 10 to 55, 10 to 40, 8 to 30, 6 to 25)
-                      for ((fps, quality) in attempts) {
-                          val count = (lengthMs * fps / 1000).toInt()
-                          val frames = ArrayList<ByteArray>()
-                          var tray: ByteArray? = null
-                          for (i in 0 until count) {
-                              val src = mmr.getFrameAtTime(
-                                  i * 1_000_000L / fps,
-                                  MediaMetadataRetriever.OPTION_CLOSEST
-                              ) ?: continue
-                              val fitted = fit512(src)
-                              src.recycle()
-                              if (tray == null) tray = tray96(fitted)
-                              val out = ByteArrayOutputStream()
-                              fitted.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, out)
-                              fitted.recycle()
-                              frames.add(extractChunks(out.toByteArray()))
-                          }
-                          if (frames.isEmpty() || tray == null) continue
-                          val webp = buildWebp(frames, 1000 / fps)
-                          if (webp.size <= MAX_BYTES) return Pair(webp, tray)
-                      }
-                      return null
-                  } finally {
-                      mmr.release()
+                  if (text.isNullOrBlank()) {
+                      status.text = "الحافظة فاضية"
+                  } else {
+                      linkInput.setText(text)
+                      status.text = "اتلصق اللينك ✅"
                   }
               }
 
-              private fun addToWhatsApp() {
-                  if (stickerFiles(this).size < MIN_STICKERS) {
-                      status.text = "لازم تضيف $MIN_STICKERS ملصقات على الأقل قبل ما تضيف الحزمة"
-                      return
-                  }
-                  val i = Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
-                      .putExtra("sticker_pack_id", PACK_ID)
-                      .putExtra("sticker_pack_authority", AUTHORITY)
-                      .putExtra("sticker_pack_name", PACK_NAME)
-                  try {
-                      startActivityForResult(i, REQ_WA)
-                  } catch (e: ActivityNotFoundException) {
-                      status.text = "واتساب مش متثبت على الموبايل"
-                  }
-              }
-
-              // ================= تحميل من تويتر =================
-
-              private fun askLink() {
-                  val input = EditText(this).apply { hint = "https://x.com/user/status/..." }
-                  AlertDialog.Builder(this)
-                      .setTitle("لينك التغريدة")
-                      .setView(input)
-                      .setPositiveButton("هات الفيديو") { _, _ -> fetchVideos(input.text.toString().trim()) }
-                      .setNegativeButton("إلغاء", null)
-                      .show()
-              }
-
-              private fun fetchVideos(link: String) {
-                  val id = Regex("status/(\\d+)").find(link)?.groupValues?.get(1)
+              private fun fetchVideos(raw: String) {
+                  val id = Regex("status/(\\d+)").find(raw)?.groupValues?.get(1)
                   if (id == null) {
                       status.text = "اللينك مش صح، لازم يكون فيه /status/ والرقم"
                       return
@@ -483,28 +280,36 @@ jobs:
                           progress.visibility = View.GONE
                           if (error != null) {
                               status.text = error
-                              return@runOnUiThread
+                          } else {
+                              status.text = "لقيت " + variants.size + " جودة"
+                              showQualities(variants, id)
                           }
-                          val sorted = variants.sortedByDescending { it.first }
-                          val labels = sorted.map { "${it.first / 1000} kbps" }.toTypedArray()
-                          AlertDialog.Builder(this)
-                              .setTitle("اختار الجودة")
-                              .setItems(labels) { _, which -> download(sorted[which].second, id) }
-                              .setNegativeButton("إلغاء", null)
-                              .show()
                       }
                   }.start()
               }
 
-              private fun download(url: String, id: String) {
+              private fun showQualities(variants: List<Pair<Int, String>>, id: String) {
+                  val sorted = variants.sortedByDescending { it.first }
+                  val labels = sorted.map { "${it.first / 1000} kbps" }.toTypedArray()
+                  AlertDialog.Builder(this)
+                      .setTitle("اختار الجودة")
+                      .setItems(labels) { _, which ->
+                          val item = sorted[which]
+                          download(item.second, id, "${item.first / 1000}k")
+                      }
+                      .setNegativeButton("إلغاء", null)
+                      .show()
+              }
+
+              private fun download(url: String, id: String, label: String) {
                   try {
                       val req = DownloadManager.Request(Uri.parse(url))
-                          .setTitle("tweet_$id.mp4")
+                          .setTitle("tweet_${id}_$label.mp4")
                           .setMimeType("video/mp4")
                           .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                           .setDestinationInExternalPublicDir(
                               Environment.DIRECTORY_MOVIES,
-                              "TwitterSaver/tweet_${id}_${System.currentTimeMillis()}.mp4"
+                              "TwitterSaver/tweet_${id}_${label}_${System.currentTimeMillis()}.mp4"
                           )
                       val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                       dm.enqueue(req)
@@ -514,6 +319,7 @@ jobs:
                   }
               }
 
+              // نفس طريقة الـ token اللي بتستخدمها تويتر في الـ syndication endpoint
               private fun toToken(x: Double): String {
                   val intPart = x.toLong()
                   var frac = x - intPart
@@ -529,84 +335,11 @@ jobs:
                   return sb.toString().replace(Regex("(0+|\\.)"), "")
               }
           }
-
-          // المزوّد اللي واتساب بيقرأ منه الحزمة والملصقات
-          class StickerProvider : ContentProvider() {
-
-              override fun onCreate(): Boolean = true
-
-              override fun query(
-                  uri: Uri,
-                  projection: Array<String>?,
-                  selection: String?,
-                  selectionArgs: Array<String>?,
-                  sortOrder: String?
-              ): Cursor? {
-                  val ctx = context ?: return null
-                  val segs = uri.pathSegments
-                  return when {
-                      segs.isEmpty() -> packsCursor()
-                      segs.size == 2 && segs[0] == "stickers" -> stickersCursor(ctx, segs[1])
-                      else -> null
-                  }
-              }
-
-              private fun packsCursor(): Cursor {
-                  val cols = arrayOf(
-                      "sticker_pack_identifier", "sticker_pack_name", "sticker_pack_publisher",
-                      "sticker_pack_icon", "android_play_store_link", "ios_app_download_link",
-                      "sticker_pack_publisher_email", "sticker_pack_publisher_website",
-                      "sticker_pack_privacy_policy_website", "sticker_pack_license_agreement_website",
-                      "image_data_version", "whatsapp_will_not_cache_stickers",
-                      "animated_sticker_pack", "tray_image_file"
-                  )
-                  val c = MatrixCursor(cols)
-                  c.addRow(
-                      arrayOf<Any?>(
-                          PACK_ID, PACK_NAME, PUBLISHER,
-                          "tray.png", "", "",
-                          "", PRIVACY_URL, PRIVACY_URL, PRIVACY_URL,
-                          "1", 0, 1, "tray.png"
-                      )
-                  )
-                  return c
-              }
-
-              private fun stickersCursor(ctx: Context, packId: String): Cursor {
-                  val c = MatrixCursor(arrayOf("sticker_file_name", "sticker_emoji"))
-                  if (packId == PACK_ID) {
-                      for (f in stickerFiles(ctx)) c.addRow(arrayOf<Any?>(f.name, "🙂"))
-                  }
-                  return c
-              }
-
-              override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-                  val ctx = context ?: throw FileNotFoundException()
-                  val segs = uri.pathSegments
-                  if (segs.size != 3 || segs[0] != "stickers_asset" || segs[1] != PACK_ID) {
-                      throw FileNotFoundException()
-                  }
-                  if (!segs[2].matches(Regex("[A-Za-z0-9_.]+"))) throw FileNotFoundException()
-                  val f = File(packDir(ctx), segs[2])
-                  if (!f.exists()) throw FileNotFoundException()
-                  return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
-              }
-
-              override fun getType(uri: Uri): String? = null
-              override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-              override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
-              override fun update(
-                  uri: Uri,
-                  values: ContentValues?,
-                  selection: String?,
-                  selectionArgs: Array<String>?
-              ): Int = 0
-          }
           EOF
 
           gradle assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TwitterSaver-debug
+          name: TwitterDownloader-debug
           path: app/build/outputs/apk/debug/*.apk
